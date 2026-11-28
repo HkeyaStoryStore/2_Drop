@@ -212,6 +212,11 @@
         .carousel-arrow.right { right: 12px }
         .carousel-dots { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; z-index: 10 }
         .carousel-dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(0, 0, 0, .25); border: none; cursor: pointer; transition: all .3s ease; padding: 0 }
+        .thumb { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 2px solid transparent; opacity: .55; transition: opacity .2s, border-color .2s, transform .15s; padding: 0; cursor: pointer }
+        .thumb:hover { opacity: .9 }
+        .thumb:active { transform: scale(.96) }
+        .thumb.active { opacity: 1; border-color: var(--ac, #E3B76B) }
+        .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #fff }
         .carousel-dot.active { background: var(--ac, #E3B76B); width: 28px; border-radius: 4px }
 
         /* ===== FULL-SCREEN SET PAGE — each set brings its own color theme ===== */
@@ -435,7 +440,7 @@
             <button onclick="proceedToCheckout()" class="btn-primary w-full py-4 rounded-xl text-sm font-bold tracking-widest uppercase flex items-center justify-center gap-2">
                 <span class="iconify" data-icon="mdi:lock-outline"></span> Checkout
             </button>
-            <p class="text-center text-[10px] tracking-widest uppercase text-brand-faint">Cash on delivery or bank transfer</p>
+            <p class="text-center text-[10px] tracking-widest uppercase text-brand-faint">Cash on delivery</p>
         </div>
     </div>
 
@@ -478,14 +483,6 @@
                             <div>
                                 <span class="text-sm font-semibold text-white">Cash on Delivery</span>
                                 <p class="text-[10px] text-brand-faint">Pay when you receive</p>
-                            </div>
-                        </label>
-                        <label class="flex items-center gap-3 p-4 rounded-xl border border-white/5 bg-brand-gray cursor-pointer hover:border-brand-accent/30 transition-colors">
-                            <input type="radio" name="payment" value="transfer" class="w-4 h-4">
-                            <span class="iconify text-xl text-yellow-500" data-icon="mdi:bank-transfer"></span>
-                            <div>
-                                <span class="text-sm font-semibold text-white">Bank Transfer</span>
-                                <p class="text-[10px] text-brand-faint">Send to our account</p>
                             </div>
                         </label>
                     </div>
@@ -783,6 +780,7 @@
                         <span class="text-[10px] font-bold tracking-widest uppercase text-white/70"><span id="slideNum">1</span> / <span id="slideTotal">3</span></span>
                     </div>
                 </div>
+                <div id="thumbStrip" class="grid grid-cols-4 gap-2 mt-3"></div>
             </div>
 
             <div class="flex flex-col justify-center">
@@ -882,19 +880,12 @@
                 </div>
                 <div>
                     <label class="block text-[10px] font-bold tracking-widest uppercase text-brand-faint mb-3">Payment Method</label>
-                    <div class="grid sm:grid-cols-2 gap-2">
+                    <div class="grid gap-2">
                         <label class="flex items-center gap-3 p-4 rounded-xl border border-white/5 bg-brand-dark cursor-pointer">
                             <input type="radio" name="spPay" value="cod" checked class="w-4 h-4">
                             <div>
                                 <span class="text-sm font-semibold text-white">Cash on Delivery</span>
                                 <p class="text-[10px] text-brand-faint">Pay when you receive</p>
-                            </div>
-                        </label>
-                        <label class="flex items-center gap-3 p-4 rounded-xl border border-white/5 bg-brand-dark cursor-pointer">
-                            <input type="radio" name="spPay" value="transfer" class="w-4 h-4">
-                            <div>
-                                <span class="text-sm font-semibold text-white">Bank Transfer</span>
-                                <p class="text-[10px] text-brand-faint">Send to our account</p>
                             </div>
                         </label>
                     </div>
@@ -944,32 +935,32 @@
         // imgs: optional photos (the drawn mock-up shows until a photo file exists).
         // theme: the colors of this set's own page (pg = page, card, card2 = inputs, tx = text, mu = muted text, ac = buttons/accents, acfg = text on accent, bd = borders).
         const SETS = [{
-            id: 'violet', img: 'violet.png', name: 'Violet', tone: 'violet', hex: '#C27DF1', price: 120,
+            id: 'violet', bn: '#FFE45C', img: 'violet.png', extra: ['violet-2.png', 'violet-3.png', 'violet-4.png'], name: 'Violet', tone: 'violet', hex: '#C27DF1', price: 120,
             sizes: { S: true, M: true, L: true },
             theme: { pg: '#C27DF1', card: '#D1A0F6', card2: '#CA8FF3', tx: '#2A0A44', mu: '#5B2D80', ac: '#2A0A44', acfg: '#F3E0FF', bd: 'rgba(42,10,68,.2)' }
         }, {
-            id: 'bordeaux', img: 'bordeaux.png', name: 'Bordeaux', tone: 'bordeaux', hex: '#611C31', price: 120,
+            id: 'bordeaux', img: 'bordeaux.png', extra: ['bordeaux-2.png', 'bordeaux-3.png', 'bordeaux-4.png'], name: 'Bordeaux', tone: 'bordeaux', hex: '#611C31', price: 120,
             sizes: { S: true, M: true, L: true },
             theme: { pg: '#611C31', card: '#74293F', card2: '#6B2236', tx: '#FFF0F4', mu: '#E0AFC0', ac: '#FFE97A', acfg: '#4B1226', bd: 'rgba(255,255,255,.16)' }
         }, {
-            id: 'sun', img: 'yellow.png', name: 'Sun', tone: 'sun yellow', hex: '#FDDA58', price: 120,
+            id: 'sun', img: 'yellow.png', extra: ['sun-2.png', 'sun-3.png', 'sun-4.png'], name: 'Sun', tone: 'sun yellow', hex: '#FDDA58', price: 120,
             sizes: { S: true, M: true, L: true },
             theme: { pg: '#FDDA58', card: '#FFE787', card2: '#FFE170', tx: '#0F2A6B', mu: '#3D5599', ac: '#1649C0', acfg: '#FFF3B8', bd: 'rgba(15,42,107,.22)' }
         }, {
-            id: 'charcoal', img: 'charcoal.png', name: 'Charcoal', tone: 'charcoal', hex: '#3A3B3A', price: 120,
+            id: 'charcoal', bn: '#5C8DFF', img: 'charcoal.png', extra: ['charcoal-2.png', 'charcoal-3.png', 'charcoal-4.png'], name: 'Charcoal', tone: 'charcoal', hex: '#3A3B3A', price: 120,
             sizes: { S: true, M: true, L: true },
             theme: { pg: '#2B2C2B', card: '#383938', card2: '#323332', tx: '#F1F1F1', mu: '#A9ABA9', ac: '#3B74FF', acfg: '#FFFFFF', bd: 'rgba(255,255,255,.14)' }
         }, {
-            id: 'black', img: 'black.png', name: 'Black', tone: 'black', hex: '#161616', price: 120,
+            id: 'black', img: 'black.png', extra: ['black-2.png', 'black-3.png', 'black-4.png'], name: 'Black', tone: 'black', hex: '#161616', price: 120,
             sizes: { S: true, M: true, L: true },
             theme: { pg: '#0E0E0E', card: '#1A1A1A', card2: '#141414', tx: '#FFFFFF', mu: '#9A9A9A', ac: '#FFFFFF', acfg: '#0E0E0E', bd: 'rgba(255,255,255,.14)' }
         }, {
-            id: 'top', single: true, img: 'up.png', name: 'Black Top', title: 'BLACK TOP', hex: '#1F1F1F', price: 70,
+            id: 'top', single: true, img: 'up.png', extra: ['top-2.png', 'top-3.png', 'top-4.png'], name: 'Black Top', title: 'BLACK TOP', hex: '#1F1F1F', price: 70,
             desc: 'Black hoodie, sold on its own. STORY logo on the chest, "WE LIVE موش كيف كيف" printed across the back.',
             sizes: { S: true, M: true, L: true },
             theme: { pg: '#0E0E0E', card: '#1A1A1A', card2: '#141414', tx: '#FFFFFF', mu: '#9A9A9A', ac: '#FFFFFF', acfg: '#0E0E0E', bd: 'rgba(255,255,255,.14)' }
         }, {
-            id: 'down', single: true, img: 'down.png', name: 'Black Down', title: 'BLACK DOWN', hex: '#0A0A0A', price: 60,
+            id: 'down', single: true, img: 'down.png', extra: ['down-2.png', 'down-3.png', 'down-4.png'], name: 'Black Down', title: 'BLACK DOWN', hex: '#0A0A0A', price: 60,
             desc: 'Black baggy sweatpants, sold on their own. STORY logo on the leg.',
             sizes: { S: true, M: true, L: true },
             theme: { pg: '#0E0E0E', card: '#1A1A1A', card2: '#141414', tx: '#FFFFFF', mu: '#9A9A9A', ac: '#FFFFFF', acfg: '#0E0E0E', bd: 'rgba(255,255,255,.14)' }
@@ -1184,7 +1175,11 @@
             const bar = document.getElementById('announceBar');
             bar.style.background = s.hex;
             pTarget = particleTint(s.hex);
-            bar.style.color = ink(s.hex);
+            // text = the set's second color (its accent); falls back to the set's text color if it would be hard to read
+            const lum = h => { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }).reduce((t, v, k) => t + v * [.2126, .7152, .0722][k], 0); };
+            const ratio = (x, y) => (Math.max(lum(x), lum(y)) + .05) / (Math.min(lum(x), lum(y)) + .05);
+            const t = s.theme || {};
+            bar.style.color = s.bn || (t.ac && ratio(t.ac, s.hex) >= 3 ? t.ac : (t.tx && ratio(t.tx, s.hex) >= 3 ? t.tx : ink(s.hex)));
             const msg = `DROP 02 — ${s.title} — ${s.price} DT — 9 DT DELIVERY — ${COLOR_COUNT} COLORS — LIMITED EDITION — HKEYA THE BRAND — `.repeat(3);
             document.querySelectorAll('.bn-text').forEach(el => el.textContent = msg);
         }
@@ -1340,6 +1335,10 @@
             document.getElementById('carouselDots').innerHTML = s.imgs.map((_, k) =>
                 `<button class="carousel-dot ${k === 0 ? 'active' : ''}" onclick="goToSlide(${k})"></button>`).join('');
             document.getElementById('slideTotal').textContent = s.imgs.length;
+            const strip = document.getElementById('thumbStrip');
+            strip.style.display = multi ? '' : 'none';
+            strip.innerHTML = s.imgs.map((src, k) =>
+                `<button class="thumb" onclick="goToSlide(${k})" aria-label="Photo ${k + 1}" style="background:${s.hex}">${photo(src, 'Set ' + s.name + ' — ' + (k + 1))}</button>`).join('');
             updateCarousel();
             updateSetSummary();
             bindHoverTargets();
@@ -1358,6 +1357,7 @@
             document.getElementById('productCarousel').style.transform = `translateX(-${currentSlide * 100}%)`;
             document.getElementById('slideNum').textContent = currentSlide + 1;
             document.querySelectorAll('.carousel-dot').forEach((d, i) => d.classList.toggle('active', i === currentSlide));
+            document.querySelectorAll('.thumb').forEach((d, i) => d.classList.toggle('active', i === currentSlide));
         }
 
         let touchStartX = 0;
@@ -1495,7 +1495,7 @@
             const fee = isTeboulba ? 0 : DELIVERY_FEE;
             const sub = s.price * quantity;
             const pm = document.querySelector('input[name="spPay"]:checked');
-            const pmLabels = { cod: 'Cash on Delivery', transfer: 'Bank Transfer' };
+            const pmLabels = { cod: 'Cash on Delivery' };
             const orderNum = newOrderNumber();
             const order = { num: orderNum, name: document.getElementById('spName').value, items: [{ name: s.title, color: s.color, size: selectedSize, qty: quantity, price: s.price }], fee, total: sub + fee, pay: pmLabels[pm.value] || pm.value, teboulba: isTeboulba };
 
@@ -1638,7 +1638,7 @@
 
             const isTeboulba = document.getElementById('teboulbaCheck').checked;
             const pm = document.querySelector('input[name="payment"]:checked');
-            const pmLabels = { cod: 'Cash on Delivery', transfer: 'Bank Transfer' };
+            const pmLabels = { cod: 'Cash on Delivery' };
             const total = cartSubtotal() + currentDeliveryFee;
             const orderNum = newOrderNumber();
             const order = { num: orderNum, name: document.getElementById('shipFirst').value, items: cart.map(c => ({ name: c.name, color: c.color, size: c.size, qty: c.qty, price: c.price })), fee: currentDeliveryFee, total, pay: pmLabels[pm.value] || pm.value, teboulba: isTeboulba };
