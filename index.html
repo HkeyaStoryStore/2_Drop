@@ -978,15 +978,13 @@
         const DELIVERY_FEE = 9;
         const WEB3FORMS_ACCESS_KEY = 'e4b334f2-41cb-4200-ac0e-76692cfda8f5';
 
-        // ===== STOCK (Firebase Firestore via REST) =====
-        // Paste your Firebase project values. Leave empty = stock tracking off (site works as before).
-        const FB_PROJECT_ID = 'drop-da8f0';
-        const FB_API_KEY = 'AIzaSyDpmVqlhnuJLWckVGfjW5GM387b_EMPVDI';
+        // ===== STOCK (Google Sheet via Apps Script) =====
+        // Paste the Web app URL of your Apps Script deployment here. Empty = stock tracking off (site works as before).
+        const SHEET_URL = 'https://script.google.com/macros/s/AKfycbxoPyAvhCRrtmG_Cwc5DoEFJN5YPr9xprA1n2SZ1VHiliJQYlgfqZ6GgJhYwMgCmmypvw/exec';
         const LOW_STOCK = 3;
         const STOCK = {};
-        const stockOn = () => !!(FB_PROJECT_ID && FB_API_KEY);
-        const FB_DB = 'default'; // your Firestore database ID (shown as "default" in the console)
-        const FS_ROOT = () => `projects/${FB_PROJECT_ID}/databases/${FB_DB}/documents`;
+        const stockOn = () => !!SHEET_URL;
+        const api = body => fetch(SHEET_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) }).then(r => r.json());
 
         function applyStock() {
             SETS.forEach(s => {
@@ -997,19 +995,13 @@
 
         function loadStock() {
             if (!stockOn()) return Promise.resolve();
-            return fetch(`https://firestore.googleapis.com/v1/${FS_ROOT()}/stock?pageSize=100&key=${FB_API_KEY}`)
+            return fetch(`${SHEET_URL}?action=stock`)
                 .then(r => r.json())
                 .then(j => {
-                    (j.documents || []).forEach(doc => {
-                        const id = doc.name.split('/').pop();
-                        STOCK[id] = {};
-                        Object.entries(doc.fields || {}).forEach(([k, v]) => {
-                            const n = parseInt(v.integerValue || 0, 10);
-                            if (k === 'price') {
-                                const st = SETS.find(x => x.id === id);
-                                if (st && n > 0) st.price = n;
-                            } else STOCK[id][k] = n;
-                        });
+                    Object.entries(j.products || {}).forEach(([id, p]) => {
+                        STOCK[id] = { S: p.S, M: p.M, L: p.L };
+                        const st = SETS.find(x => x.id === id);
+                        if (st && p.price > 0) st.price = p.price;
                     });
                     document.querySelectorAll('[data-price]').forEach(el => {
                         const st = SETS.find(x => x.id === el.dataset.price);
@@ -1021,18 +1013,7 @@
                 .catch(err => console.warn('Stock load failed:', err));
         }
 
-        function notifySoldOut(id, size) {
-            const s = SETS.find(x => x.id === id);
-            const all = Object.values(STOCK[id] || {}).every(n => n <= 0);
-            sendOrder({
-                access_key: WEB3FORMS_ACCESS_KEY,
-                subject: `⚠ SOLD OUT — ${s.title} (${size})`,
-                from_name: 'HKEYA THE BRAND — Stock Alert',
-                message: `${s.title} — size ${size} just reached 0 in stock.` + (all ? `\nAll sizes of ${s.title} are now sold out.` : '')
-            });
-        }
-
-        // Visitor side: saves the order as PENDING (stock is NOT reduced until you confirm it in #admin).
+        // Visitor side: saves the order as PENDING in the sheet (stock is NOT reduced until you confirm it in #admin).
         function recordOrder(items, info) {
             if (!stockOn()) return Promise.resolve(true);
             const short = items.find(i => STOCK[i.id] && STOCK[i.id][i.size] !== undefined && STOCK[i.id][i.size] < i.qty);
@@ -1040,59 +1021,17 @@
                 showToast(`Only ${STOCK[short.id][short.size]} left in size ${short.size} — lower the quantity`);
                 return Promise.resolve(false);
             }
-            const I = n => ({ integerValue: String(n) }), S = v => ({ stringValue: String(v) });
-            const fields = {
-                num: S(info.num), name: S(info.name), phone: S(info.phone), address: S(info.address), pay: S(info.pay),
-                fee: I(info.fee), total: I(info.total), teboulba: { booleanValue: !!info.teboulba },
-                status: S('pending'), created: { timestampValue: new Date().toISOString() },
-                items: { arrayValue: { values: items.map(i => ({ mapValue: { fields: { id: S(i.id), name: S(i.name), color: S(i.color), size: S(i.size), qty: I(i.qty), price: I(i.price) } } })) } }
-            };
-            return fetch(`https://firestore.googleapis.com/v1/${FS_ROOT()}/orders?documentId=${encodeURIComponent(info.num)}&key=${FB_API_KEY}`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fields })
+            return api({
+                    action: 'order',
+                    items: items.map(i => ({ id: i.id, size: i.size, qty: i.qty })),
+                    info: { num: info.num, name: info.name, phone: info.phone, address: info.address, pay: info.pay, teboulba: !!info.teboulba }
                 })
-                .then(r => { if (!r.ok) r.json().then(j => console.warn('Order not saved:', j.error)); return true; })
+                .then(j => {
+                    if (j.ok === false && j.error === 'stock') { showToast(j.message || 'Not enough stock'); loadStock(); return false; }
+                    if (j.ok === false) console.warn('Order not saved:', j);
+                    return true;
+                })
                 .catch(err => { console.warn('Order not saved:', err); return true; }); // never lose the order email
-        }
-
-        // Admin side: atomically subtracts the quantities (plus any extra writes, e.g. marking the order confirmed).
-        function commitStock(items, token, extraWrites) {
-            const byId = {};
-            items.forEach(i => {
-                const list = byId[i.id] = byId[i.id] || {};
-                list[i.size] = (list[i.size] || 0) + i.qty;
-            });
-            const ids = Object.keys(byId);
-            const writes = ids.map(id => ({
-                transform: {
-                    document: `${FS_ROOT()}/stock/${id}`,
-                    fieldTransforms: Object.entries(byId[id]).map(([size, q]) => ({ fieldPath: size, increment: { integerValue: String(-q) } }))
-                },
-                currentDocument: { exists: true }
-            })).concat(extraWrites || []);
-            return fetch(`https://firestore.googleapis.com/v1/${FS_ROOT()}:commit?key=${FB_API_KEY}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-                    body: JSON.stringify({ writes })
-                })
-                .then(r => r.json().then(j => ({ ok: r.ok, j })))
-                .then(({ ok, j }) => {
-                    if (!ok) return { ok: false, error: (j.error && j.error.message) || 'refused' };
-                    ids.forEach((id, n) => {
-                        const sizes = Object.keys(byId[id]);
-                        const res = (j.writeResults[n] || {}).transformResults || [];
-                        STOCK[id] = STOCK[id] || {};
-                        sizes.forEach((size, m) => {
-                            const left = parseInt((res[m] || {}).integerValue, 10);
-                            if (isNaN(left)) return;
-                            STOCK[id][size] = left;
-                            if (left <= 0) notifySoldOut(id, size);
-                        });
-                    });
-                    applyStock();
-                    renderSet();
-                    return { ok: true };
-                })
-                .catch(() => ({ ok: false, error: 'Network error' }));
         }
 
         let currentSet = 0;
@@ -1927,12 +1866,11 @@
         })();
 
 
-        // ===== ADMIN PANEL (open with  yoursite/#admin ) — stock & prices, owner login via Firebase Auth =====
+        // ===== ADMIN PANEL (open with  yoursite/#admin ) — orders, stock & prices; password is checked by the Apps Script =====
         (function () {
-            let TOKEN = '', box = null, timer = 0;
+            let PW = '', box = null;
             const $a = id => box.querySelector('#' + id);
             const say = (el, t, c) => { el.textContent = t; el.style.color = c === 'bad' ? '#ff8a8a' : c === 'ok' ? '#7ee2a1' : '#8b95a1'; };
-            const DOCU = id => `https://firestore.googleapis.com/v1/${FS_ROOT()}/stock/${id}`;
 
             function build() {
                 box = document.createElement('div');
@@ -1942,6 +1880,7 @@
                     #adm input{background:#0b0d10;border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;padding:9px 10px;font:inherit;width:100%}
                     #adm button{background:#E3B76B;color:#14171c;border:0;border-radius:8px;padding:10px 16px;font:700 12px system-ui;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;box-shadow:0 3px 0 #B8913F}
                     #adm button:active{transform:translateY(3px);box-shadow:none}#adm button.g{background:transparent;color:#ECEFF1;border:1px solid rgba(255,255,255,.2);box-shadow:none}
+                    #adm button:disabled{opacity:.5}
                     #adm .c{background:#14171c;border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:14px;max-width:760px;margin:0 auto 10px}
                     #adm .r{display:grid;grid-template-columns:1fr repeat(4,72px) 90px;gap:8px;align-items:end}
                     #adm .n{display:flex;align-items:center;gap:8px;font-weight:700}#adm .d{width:14px;height:14px;border-radius:50%;border:1px solid rgba(255,255,255,.3);flex:none}
@@ -1950,12 +1889,11 @@
                 </style><div id="adm">
                   <div id="alogin" class="c" style="max-width:380px;margin-top:10vh">
                     <h2 style="margin:0 0 14px;letter-spacing:.2em;color:#E3B76B;font-size:16px">STORY ADMIN</h2>
-                    <input id="aem" type="email" placeholder="Email" autocomplete="username"><div style="height:10px"></div>
-                    <input id="apw" type="password" placeholder="Password" autocomplete="current-password"><div style="height:14px"></div>
+                    <input id="apw" type="password" placeholder="Admin password" autocomplete="current-password"><div style="height:14px"></div>
                     <button id="ago" style="width:100%">Sign in</button> <button class="g" id="aclose0" style="width:100%;margin-top:8px">Close</button>
                     <div id="amsg" style="font-size:12px;margin-top:8px"></div></div>
                   <div id="apanel" style="display:none"><div style="max-width:760px;margin:0 auto 12px;display:flex;gap:8px"><button class="g" id="atabo">Orders</button><button class="g" id="atabs">Stock &amp; prices</button></div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;max-width:760px;margin:0 auto 12px"><h2 style="margin:0;letter-spacing:.2em;color:#E3B76B;font-size:16px">STOCK &amp; PRICES</h2><button class="g" id="aclose">Sign out</button></div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;max-width:760px;margin:0 auto 12px"><h2 style="margin:0;letter-spacing:.2em;color:#E3B76B;font-size:16px">ADMIN</h2><button class="g" id="aclose">Sign out</button></div>
                     <div id="ahead" class="c h" style="padding:10px 14px"><div class="r h"><span>PRODUCT</span><span>PRICE DT</span><span>S</span><span>M</span><span>L</span><span></span></div></div>
                     <div id="aorders"></div><div id="alist"></div><div id="agmsg" style="max-width:760px;margin:0 auto;font-size:12px"></div></div></div>`;
                 document.body.appendChild(box);
@@ -1966,114 +1904,81 @@
                 $a('atabs').onclick = () => tab('s');
             }
             function open() {
-                if (!stockOn()) { showToast('Add FB_PROJECT_ID and FB_API_KEY first'); return; }
+                if (!stockOn()) { showToast('Add SHEET_URL first'); return; }
                 if (!box) build();
-                box.style.display = ''; document.body.style.overflow = 'hidden';
+                document.body.style.overflow = 'hidden';
             }
             function close() {
-                TOKEN = ''; clearTimeout(timer);
+                PW = '';
                 if (box) { box.remove(); box = null; }
                 document.body.style.overflow = '';
                 if (location.hash === '#admin') history.replaceState(null, '', location.pathname + location.search);
             }
             function login() {
                 say($a('amsg'), 'Signing in…');
-                fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FB_API_KEY}`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email: $a('aem').value.trim(), password: $a('apw').value, returnSecureToken: true })
-                }).then(r => r.json()).then(j => {
-                    if (!j.idToken) return say($a('amsg'), 'Wrong email or password', 'bad');
-                    TOKEN = j.idToken;
+                const pw = $a('apw').value;
+                api({ action: 'orders', password: pw }).then(j => {
+                    if (!j.ok) return say($a('amsg'), j.error === 'auth' ? 'Wrong password' : 'Error: ' + (j.message || j.error), 'bad');
+                    PW = pw;
                     $a('alogin').style.display = 'none'; $a('apanel').style.display = '';
-                    timer = setTimeout(() => { close(); showToast('Admin session expired'); }, 55 * 60 * 1000);
-                    list(); tab('o');
-                }).catch(() => say($a('amsg'), 'Network error', 'bad'));
+                    showOrders(j.orders); list(); tab('o');
+                }).catch(() => say($a('amsg'), 'Network error — check SHEET_URL and the deployment access', 'bad'));
+            }
+            function tab(w) {
+                $a('aorders').style.display = w === 'o' ? '' : 'none';
+                $a('alist').style.display = $a('ahead').style.display = w === 's' ? '' : 'none';
+                if (w === 'o') loadOrders();
             }
             function list() {
                 loadStock().then(() => {
                     $a('alist').innerHTML = SETS.map(s => {
-                        const d = STOCK[s.id], isNew = !d;
+                        const d = STOCK[s.id] || {};
                         return `<div class="c"><div class="r" id="ar-${s.id}">
-                            <div class="n"><span class="d" style="background:${s.hex}"></span>${esc(s.title)}${isNew ? ' <small style="color:#E3B76B">(new)</small>' : ''}</div>
+                            <div class="n"><span class="d" style="background:${s.hex}"></span>${esc(s.title)}</div>
                             <input type="number" min="1" data-k="price" value="${s.price}">
-                            ${['S', 'M', 'L'].map(k => `<input type="number" min="0" data-k="${k}" value="${d ? d[k] ?? 0 : 0}">`).join('')}
+                            ${['S', 'M', 'L'].map(k => `<input type="number" min="0" data-k="${k}" value="${d[k] ?? 0}">`).join('')}
                             <button data-id="${s.id}">Save</button></div></div>`;
                     }).join('');
                     $a('alist').querySelectorAll('button').forEach(b => b.onclick = () => save(b.dataset.id));
                 });
             }
             function save(id) {
-                const fields = {}, keys = [];
-                $a('ar-' + id).querySelectorAll('input').forEach(i => {
-                    const v = parseInt(i.value, 10);
-                    if (!isNaN(v) && v >= 0) { fields[i.dataset.k] = { integerValue: String(v) }; keys.push(i.dataset.k); }
-                });
-                fetch(`${DOCU(id)}?${keys.map(k => 'updateMask.fieldPaths=' + k).join('&')}&key=${FB_API_KEY}`, {
-                    method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN },
-                    body: JSON.stringify({ fields })
-                }).then(r => r.json().then(j => ({ ok: r.ok, j }))).then(({ ok, j }) => {
-                    say($a('agmsg'), ok ? `${id} saved ✓` : `Refused: ${(j.error && j.error.message) || 'check rules / owner email'}`, ok ? 'ok' : 'bad');
-                    if (ok) loadStock();
+                const body = { action: 'setstock', password: PW, id: id };
+                $a('ar-' + id).querySelectorAll('input').forEach(i => { body[i.dataset.k] = i.value; });
+                api(body).then(j => {
+                    say($a('agmsg'), j.ok ? `${id} saved ✓` : 'Refused: ' + (j.error || ''), j.ok ? 'ok' : 'bad');
+                    if (j.ok) loadStock();
                 }).catch(() => say($a('agmsg'), 'Network error', 'bad'));
-            }
-
-            const ORD = {};
-            const val = f => f && (f.stringValue !== undefined ? f.stringValue : f.integerValue !== undefined ? parseInt(f.integerValue, 10) : f.timestampValue !== undefined ? f.timestampValue : f.booleanValue);
-            function tab(w) {
-                $a('aorders').style.display = w === 'o' ? '' : 'none';
-                $a('alist').style.display = $a('ahead').style.display = w === 's' ? '' : 'none';
-                if (w === 'o') loadOrders();
             }
             function loadOrders() {
                 $a('aorders').innerHTML = '<div class="c" style="color:#8b95a1">Loading…</div>';
-                fetch(`https://firestore.googleapis.com/v1/${FS_ROOT()}/orders?pageSize=100&key=${FB_API_KEY}`, { headers: { Authorization: 'Bearer ' + TOKEN } })
-                    .then(r => r.json()).then(j => {
-                        if (j.error) return say($a('agmsg'), 'Orders: ' + j.error.message, 'bad');
-                        const docs = (j.documents || []).map(d => {
-                            const f = d.fields || {};
-                            const o = { id: d.name.split('/').pop(), name: val(f.name), phone: val(f.phone), address: val(f.address), pay: val(f.pay), total: val(f.total), fee: val(f.fee), status: val(f.status), created: val(f.created),
-                                items: ((f.items || {}).arrayValue || {}).values ? f.items.arrayValue.values.map(v => { const m = v.mapValue.fields; return { id: val(m.id), name: val(m.name), color: val(m.color), size: val(m.size), qty: val(m.qty), price: val(m.price) }; }) : [] };
-                            ORD[o.id] = o; return o;
-                        });
-                        docs.sort((a, b) => ((a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1)) || String(b.created).localeCompare(String(a.created)));
-                        const pend = docs.filter(o => o.status === 'pending').length;
-                        $a('atabo').textContent = 'Orders' + (pend ? ` (${pend})` : '');
-                        $a('aorders').innerHTML = docs.length ? docs.map(o => {
-                            const col = o.status === 'pending' ? '#E3B76B' : o.status === 'confirmed' ? '#7ee2a1' : '#ff8a8a';
-                            return `<div class="c"><div style="display:flex;justify-content:space-between;gap:8px;font-weight:700"><span>${esc(o.id)} · ${esc(o.name)}</span><span style="color:${col};text-transform:uppercase;font-size:11px;letter-spacing:.1em">${esc(o.status)}</span></div>
-                                <div style="color:#8b95a1;font-size:12px;margin:4px 0">${esc(o.phone)} · ${esc(o.address)} · ${esc(o.pay)} · ${new Date(o.created).toLocaleString()}</div>
-                                <div>${o.items.map(i => `${esc(i.name)} ${esc(i.color)} (${esc(i.size)}) × ${i.qty}`).join('<br>')}</div>
-                                <div style="margin-top:6px;font-weight:700">${o.total} DT</div>
-                                ${o.status === 'pending' ? `<div style="display:flex;gap:8px;margin-top:10px"><button data-ok="${esc(o.id)}">Confirm</button><button class="g" data-no="${esc(o.id)}">Reject</button></div>` : ''}</div>`;
-                        }).join('') : '<div class="c" style="color:#8b95a1">No orders yet</div>';
-                        $a('aorders').querySelectorAll('[data-ok]').forEach(b => b.onclick = () => confirmOrder(b, b.dataset.ok));
-                        $a('aorders').querySelectorAll('[data-no]').forEach(b => b.onclick = () => rejectOrder(b, b.dataset.no));
-                    }).catch(() => say($a('agmsg'), 'Could not load orders', 'bad'));
+                api({ action: 'orders', password: PW }).then(j => {
+                    if (!j.ok) return say($a('agmsg'), 'Orders: ' + (j.error || ''), 'bad');
+                    showOrders(j.orders);
+                }).catch(() => say($a('agmsg'), 'Could not load orders', 'bad'));
             }
-            function setStatus(id, st) {
-                return fetch(`https://firestore.googleapis.com/v1/${FS_ROOT()}/orders/${encodeURIComponent(id)}?updateMask.fieldPaths=status&key=${FB_API_KEY}`, {
-                    method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN },
-                    body: JSON.stringify({ fields: { status: { stringValue: st } } })
-                }).then(r => r.ok);
+            function showOrders(orders) {
+                orders = orders.slice().sort((x, y) => ((x.status === 'pending' ? 0 : 1) - (y.status === 'pending' ? 0 : 1)));
+                const pend = orders.filter(o => o.status === 'pending').length;
+                $a('atabo').textContent = 'Orders' + (pend ? ` (${pend})` : '');
+                $a('aorders').innerHTML = orders.length ? orders.map(o => {
+                    const col = o.status === 'pending' ? '#E3B76B' : o.status === 'confirmed' ? '#7ee2a1' : '#ff8a8a';
+                    return `<div class="c"><div style="display:flex;justify-content:space-between;gap:8px;font-weight:700"><span>${esc(o.num)} · ${esc(o.name)}</span><span style="color:${col};text-transform:uppercase;font-size:11px;letter-spacing:.1em">${esc(o.status)}</span></div>
+                        <div style="color:#8b95a1;font-size:12px;margin:4px 0">${esc(o.phone)} · ${esc(o.address)} · ${esc(o.pay)} · ${new Date(o.created).toLocaleString()}</div>
+                        <div>${o.items.map(i => `${esc(i.name)} (${esc(i.size)}) × ${i.qty}`).join('<br>')}</div>
+                        <div style="margin-top:6px;font-weight:700">${o.total} DT</div>
+                        ${o.status === 'pending' ? `<div style="display:flex;gap:8px;margin-top:10px"><button data-ok="${esc(o.num)}">Confirm</button><button class="g" data-no="${esc(o.num)}">Reject</button></div>` : ''}</div>`;
+                }).join('') : '<div class="c" style="color:#8b95a1">No orders yet</div>';
+                $a('aorders').querySelectorAll('[data-ok]').forEach(b => b.onclick = () => act(b, 'confirm', b.dataset.ok));
+                $a('aorders').querySelectorAll('[data-no]').forEach(b => b.onclick = () => { if (confirm('Reject order ' + b.dataset.no + '? Stock will not change.')) act(b, 'reject', b.dataset.no); });
             }
-            function rejectOrder(btn, id) {
-                if (!confirm('Reject order ' + id + '? Stock will not change.')) return;
+            function act(btn, action, num) {
                 btn.disabled = true;
-                setStatus(id, 'cancelled').then(ok => { say($a('agmsg'), ok ? `${id} rejected` : 'Could not update', ok ? 'ok' : 'bad'); loadOrders(); });
-            }
-            function confirmOrder(btn, id) {
-                btn.disabled = true;
-                const o = ORD[id];
-                fetch(`https://firestore.googleapis.com/v1/${FS_ROOT()}/orders/${encodeURIComponent(id)}?key=${FB_API_KEY}`, { headers: { Authorization: 'Bearer ' + TOKEN } })
-                    .then(r => r.json()).then(d => {
-                        if (val((d.fields || {}).status) !== 'pending') { say($a('agmsg'), 'Order already handled', 'bad'); return loadOrders(); }
-                        return loadStock().then(() => {
-                            const lack = o.items.find(i => (STOCK[i.id] ? STOCK[i.id][i.size] : 0) < i.qty);
-                            if (lack) { say($a('agmsg'), `Not enough stock: ${lack.name} (${lack.size}) has ${STOCK[lack.id] ? STOCK[lack.id][lack.size] : 0}, order needs ${lack.qty}. Raise stock in Stock & prices first.`, 'bad'); btn.disabled = false; return; }
-                            return commitStock(o.items, TOKEN, [{ update: { name: `${FS_ROOT()}/orders/${id}`, fields: { status: { stringValue: 'confirmed' } } }, updateMask: { fieldPaths: ['status'] }, currentDocument: { exists: true } }])
-                                .then(res => { say($a('agmsg'), res.ok ? `${id} confirmed — stock updated ✓` : 'Refused: ' + res.error, res.ok ? 'ok' : 'bad'); if (res.ok) { loadOrders(); list(); } else btn.disabled = false; });
-                        });
-                    }).catch(() => { say($a('agmsg'), 'Network error', 'bad'); btn.disabled = false; });
+                api({ action: action, password: PW, num: num }).then(j => {
+                    if (j.ok) say($a('agmsg'), action === 'confirm' ? `${num} confirmed — stock updated ✓` : `${num} rejected`, 'ok');
+                    else { say($a('agmsg'), j.message || ('Refused: ' + (j.error || '')), 'bad'); btn.disabled = false; }
+                    loadOrders(); list();
+                }).catch(() => { say($a('agmsg'), 'Network error', 'bad'); btn.disabled = false; });
             }
             const check = () => { if (location.hash === '#admin') open(); };
             window.addEventListener('hashchange', check); check();
